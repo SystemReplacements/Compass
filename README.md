@@ -1,6 +1,6 @@
 # Compass
 
-A simple compass. Part of [System Replacements](https://github.com/systemreplacements/SystemReplacements).
+A simple compass. Part of [System Replacements](https://github.com/SystemReplacements/SystemReplacements).
 
 ## Build
 
