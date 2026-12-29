@@ -1,0 +1,27 @@
+# Draft build recipe for F-Droid (copy to fdroiddata as metadata/org.sysreplace.compass.yml when submitting).
+Categories:
+  - Navigation
+License: GPL-3.0-only
+AuthorName: systemreplacements
+WebSite: https://github.com/systemreplacements/Compass
+SourceCode: https://github.com/systemreplacements/Compass
+IssueTracker: https://github.com/systemreplacements/Compass/issues
+Changelog: https://github.com/systemreplacements/Compass/tree/main/fastlane/metadata/android/en-US/changelogs
+
+AutoName: Compass
+
+RepoType: git
+Repo: https://github.com/systemreplacements/Compass.git
+
+Builds:
+  - versionName: 1.2.0
+    versionCode: 3
+    commit: v1.2.0
+    subdir: app
+    gradle:
+      - fdroid
+
+AutoUpdateMode: Version
+UpdateCheckMode: Tags
+CurrentVersion: 1.2.0
+CurrentVersionCode: 3

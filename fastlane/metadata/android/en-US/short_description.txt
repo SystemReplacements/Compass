@@ -1,0 +1,1 @@
+Simple compass that keeps the screen on while you use it
