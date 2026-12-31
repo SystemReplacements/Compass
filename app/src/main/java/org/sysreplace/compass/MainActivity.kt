@@ -25,7 +25,12 @@ import org.sysreplace.common.SRActivity
 import org.sysreplace.common.SRSettings
 import org.sysreplace.common.SettingsScreen
 import org.sysreplace.common.SettingsSection
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.graphicsLayer
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
@@ -54,7 +59,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
@@ -83,10 +87,10 @@ private fun App() {
     val keepOn = SRSettings.bool("compass_keep_on", true)
     LaunchedEffect(keepOn) { view.keepScreenOn = keepOn }
     if (settings) SettingsScreen("Compass", CHANGELOG, onBack = { settings = false }) {
-        SettingsSection("Compass") {
+        SettingsSection("Compass", "Screen on, smoothing") {
             PrefSwitch("compass_keep_on", true, "Keep screen on", "While the compass is open")
-            PrefChoice("compass_smoothing", "normal", "Smoothing",
-                listOf("low" to "Low (fast, jittery)", "normal" to "Normal", "high" to "High (slow, steady)"))
+            PrefChoice("compass_smoothing", "off", "Smoothing",
+                listOf("off" to "Off", "low" to "Low (fast, jittery)", "normal" to "Normal", "high" to "High (slow, steady)"))
         }
     } else Box {
         CompassScreen()
@@ -96,7 +100,7 @@ private fun App() {
     }
 }
 
-private fun smoothing() = when (SRSettings.string("compass_smoothing", "normal")) { "low" -> 0.35f; "high" -> 0.06f; else -> 0.15f }
+private fun smoothing() = when (SRSettings.string("compass_smoothing", "off")) { "low" -> 0.35f; "normal" -> 0.15f; "high" -> 0.06f; else -> 1f }
 
 private val CARDINALS = listOf("N", "NE", "E", "SE", "S", "SW", "W", "NW")
 
@@ -104,6 +108,8 @@ private val CARDINALS = listOf("N", "NE", "E", "SE", "S", "SW", "W", "NW")
 private fun CompassScreen() {
     val ctx = LocalContext.current
     var azimuth by remember { mutableFloatStateOf(0f) }
+    // The heading without the 359° -> 0° jump, so the dial turns the short way round.
+    var unwrapped by remember { mutableFloatStateOf(0f) }
     var accuracy by remember { mutableIntStateOf(SensorManager.SENSOR_STATUS_ACCURACY_HIGH) }
     var hasSensor by remember { mutableIntStateOf(1) }
 
@@ -115,12 +121,17 @@ private fun CompassScreen() {
         val grav = FloatArray(3); val geo = FloatArray(3)
         var haveG = false; var haveM = false
         val r = FloatArray(9); val o = FloatArray(3)
+        val smooth = smoothing()
         fun publish(deg: Float) {
             // Low-pass filter that handles the 359° -> 0° wrap.
             var diff = deg - azimuth
             if (diff > 180) diff -= 360
             if (diff < -180) diff += 360
-            azimuth = (azimuth + diff * smoothing() + 360) % 360
+            azimuth = (azimuth + diff * smooth + 360) % 360
+            var d = -azimuth - unwrapped
+            while (d > 180) d -= 360
+            while (d < -180) d += 360
+            unwrapped += d
         }
         val listener = object : SensorEventListener {
             override fun onSensorChanged(e: SensorEvent) {
@@ -146,13 +157,12 @@ private fun CompassScreen() {
         onDispose { sm.unregisterListener(listener) }
     }
 
-    // Animate the dial along the shortest path.
-    val unwrapped = remember { floatArrayOf(0f) }
-    var d = -azimuth - unwrapped[0]
-    while (d > 180) d -= 360
-    while (d < -180) d += 360
-    unwrapped[0] += d
-    val dial by animateFloatAsState(unwrapped[0], spring(stiffness = 200f), label = "dial")
+    // The dial follows with a spring. Sensor readings come about 60 times a second: they only move this
+    // animation and turn the dial's layer; the screen itself redraws only when the shown degree changes.
+    val dial = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { snapshotFlow { unwrapped }.collectLatest { dial.animateTo(it, spring(stiffness = 200f)) } }
+    val deg by remember { derivedStateOf { azimuth.roundToInt() % 360 } }
+    val cardinal by remember { derivedStateOf { CARDINALS[((azimuth + 22.5f) / 45f).toInt() % 8] } }
 
     val cs = MaterialTheme.colorScheme
     Surface(Modifier.fillMaxSize(), color = cs.background) {
@@ -160,43 +170,56 @@ private fun CompassScreen() {
             Modifier.safeDrawingPadding().padding(24.dp).fillMaxSize(),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
         ) {
-            val deg = azimuth.roundToInt() % 360
             Text("$deg°", fontSize = 64.sp, fontWeight = FontWeight.Light)
-            Text(CARDINALS[((azimuth + 22.5f) / 45f).toInt() % 8], fontSize = 28.sp, color = cs.primary, fontWeight = FontWeight.Bold)
+            Text(cardinal, fontSize = 28.sp, color = cs.primary, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(24.dp))
-            Canvas(Modifier.fillMaxWidth().aspectRatio(1f)) {
-                val c = center
-                val radius = size.minDimension / 2 * 0.92f
-                drawCircle(cs.surfaceContainerHigh, radius)
-                drawCircle(cs.primary.copy(alpha = 0.5f), radius, style = Stroke(3.dp.toPx()))
-                rotate(dial, c) {
-                    for (i in 0 until 360 step 5) {
-                        val a = Math.toRadians(i.toDouble() - 90)
-                        val len = if (i % 30 == 0) 18.dp.toPx() else 8.dp.toPx()
-                        val outer = Offset(c.x + radius * cos(a).toFloat(), c.y + radius * sin(a).toFloat())
-                        val inner = Offset(c.x + (radius - len) * cos(a).toFloat(), c.y + (radius - len) * sin(a).toFloat())
-                        drawLine(if (i == 0) Color(0xFFD32F2F) else cs.onSurface.copy(alpha = 0.6f), inner, outer, if (i % 30 == 0) 3f else 1.5f)
-                    }
+            Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
+                Canvas(Modifier.matchParentSize()) {
+                    val radius = size.minDimension / 2 * 0.92f
+                    drawCircle(cs.surfaceContainerHigh, radius)
+                    drawCircle(cs.primary.copy(alpha = 0.5f), radius, style = Stroke(3.dp.toPx()))
+                }
+                // The dial: drawn once per size, then only its layer turns.
+                Spacer(Modifier.matchParentSize().graphicsLayer { rotationZ = dial.value }.drawWithCache {
+                    val c = Offset(size.width / 2, size.height / 2)
+                    val radius = size.minDimension / 2 * 0.92f
                     val paint = android.graphics.Paint().apply {
                         isAntiAlias = true; textSize = 22.sp.toPx(); textAlign = android.graphics.Paint.Align.CENTER
                         typeface = android.graphics.Typeface.DEFAULT_BOLD
                     }
-                    listOf("N" to 0, "E" to 90, "S" to 180, "W" to 270).forEach { (t, d) ->
-                        val a = Math.toRadians(d.toDouble() - 90)
-                        val rr = radius - 40.dp.toPx()
-                        paint.color = (if (t == "N") Color(0xFFD32F2F) else cs.onSurface).toArgb()
-                        drawContext.canvas.nativeCanvas.drawText(t, c.x + rr * cos(a).toFloat(), c.y + rr * sin(a).toFloat() + paint.textSize / 3, paint)
+                    val ticks = (0 until 360 step 5).map { i ->
+                        val a = Math.toRadians(i.toDouble() - 90)
+                        val len = if (i % 30 == 0) 18.dp.toPx() else 8.dp.toPx()
+                        Triple(i, Offset(c.x + (radius - len) * cos(a).toFloat(), c.y + (radius - len) * sin(a).toFloat()),
+                            Offset(c.x + radius * cos(a).toFloat(), c.y + radius * sin(a).toFloat()))
                     }
-                }
+                    onDrawBehind {
+                        ticks.forEach { (i, inner, outer) ->
+                            drawLine(if (i == 0) Color(0xFFD32F2F) else cs.onSurface.copy(alpha = 0.6f), inner, outer, if (i % 30 == 0) 3f else 1.5f)
+                        }
+                        listOf("N" to 0, "E" to 90, "S" to 180, "W" to 270).forEach { (t, d) ->
+                            val a = Math.toRadians(d.toDouble() - 90)
+                            val rr = radius - 40.dp.toPx()
+                            paint.color = (if (t == "N") Color(0xFFD32F2F) else cs.onSurface).toArgb()
+                            drawContext.canvas.nativeCanvas.drawText(t, c.x + rr * cos(a).toFloat(), c.y + rr * sin(a).toFloat() + paint.textSize / 3, paint)
+                        }
+                    }
+                })
                 // Fixed needle pointing to the top of the phone.
-                val n = Path().apply {
-                    moveTo(c.x, c.y - radius * 0.55f); lineTo(c.x + 14.dp.toPx(), c.y); lineTo(c.x - 14.dp.toPx(), c.y); close()
-                }
-                val s = Path().apply {
-                    moveTo(c.x, c.y + radius * 0.55f); lineTo(c.x + 14.dp.toPx(), c.y); lineTo(c.x - 14.dp.toPx(), c.y); close()
-                }
-                drawPath(n, Color(0xFFD32F2F)); drawPath(s, cs.onSurface.copy(alpha = 0.35f))
-                drawCircle(cs.surface, 6.dp.toPx(), c)
+                Spacer(Modifier.matchParentSize().drawWithCache {
+                    val c = Offset(size.width / 2, size.height / 2)
+                    val radius = size.minDimension / 2 * 0.92f
+                    val n = Path().apply {
+                        moveTo(c.x, c.y - radius * 0.55f); lineTo(c.x + 14.dp.toPx(), c.y); lineTo(c.x - 14.dp.toPx(), c.y); close()
+                    }
+                    val south = Path().apply {
+                        moveTo(c.x, c.y + radius * 0.55f); lineTo(c.x + 14.dp.toPx(), c.y); lineTo(c.x - 14.dp.toPx(), c.y); close()
+                    }
+                    onDrawBehind {
+                        drawPath(n, Color(0xFFD32F2F)); drawPath(south, cs.onSurface.copy(alpha = 0.35f))
+                        drawCircle(cs.surface, 6.dp.toPx(), c)
+                    }
+                })
             }
             Spacer(Modifier.height(24.dp))
             if (hasSensor == 0) {
