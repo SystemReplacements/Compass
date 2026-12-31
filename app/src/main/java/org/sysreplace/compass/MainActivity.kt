@@ -113,7 +113,9 @@ private fun CompassScreen() {
     var accuracy by remember { mutableIntStateOf(SensorManager.SENSOR_STATUS_ACCURACY_HIGH) }
     var hasSensor by remember { mutableIntStateOf(1) }
 
-    DisposableEffect(Unit) {
+    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    // Sensors run only while the compass is on screen: pressing Home stops them, so it uses no battery in the background.
+    DisposableEffect(owner) {
         val sm = ctx.getSystemService(Context.SENSOR_SERVICE) as SensorManager
         val rotation = sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
         val accel = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
@@ -151,10 +153,22 @@ private fun CompassScreen() {
             }
             override fun onAccuracyChanged(s: Sensor, a: Int) { if (s.type == Sensor.TYPE_MAGNETIC_FIELD || s.type == Sensor.TYPE_ROTATION_VECTOR) accuracy = a }
         }
-        if (rotation != null) sm.registerListener(listener, rotation, SensorManager.SENSOR_DELAY_UI)
-        else if (accel != null) sm.registerListener(listener, accel, SensorManager.SENSOR_DELAY_UI)
-        if (mag != null) sm.registerListener(listener, mag, SensorManager.SENSOR_DELAY_UI) else if (rotation == null) hasSensor = 0
-        onDispose { sm.unregisterListener(listener) }
+        fun register() {
+            if (rotation != null) sm.registerListener(listener, rotation, SensorManager.SENSOR_DELAY_UI)
+            else if (accel != null) sm.registerListener(listener, accel, SensorManager.SENSOR_DELAY_UI)
+            // With a rotation sensor the magnetometer only reports calibration, so it runs at the slow rate.
+            if (mag != null) sm.registerListener(listener, mag, if (rotation != null) SensorManager.SENSOR_DELAY_NORMAL else SensorManager.SENSOR_DELAY_UI)
+            else if (rotation == null) hasSensor = 0
+        }
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            when (e) {
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> register()
+                androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> sm.unregisterListener(listener)
+                else -> {}
+            }
+        }
+        owner.lifecycle.addObserver(obs)
+        onDispose { owner.lifecycle.removeObserver(obs); sm.unregisterListener(listener) }
     }
 
     // The dial follows with a spring. Sensor readings come about 60 times a second: they only move this
